@@ -453,12 +453,20 @@ class UsageService:
                 )
                 if not has_window_stats:
                     return False
+                raw_credit_balance = credits.get('balance')
+                if credits.get('has_credits') is False:
+                    try:
+                        parsed_balance = float(raw_credit_balance) if raw_credit_balance is not None else None
+                    except (TypeError, ValueError):
+                        parsed_balance = None
+                    if parsed_balance is None or parsed_balance == 0.0:
+                        raw_credit_balance = None
                 await asyncio.to_thread(
                     self.store.record_snapshot,
                     ts=now_ts,
                     seven_day_used=w7.get('used_percent'),
                     seven_day_resets_at=w7.get('resets_at'),
-                    credits_balance=credits.get('balance'),
+                    credits_balance=raw_credit_balance,
                     window_sub2_tokens=win_tokens,
                     window_sub2_cost=win_cost,
                     window_sub2_user_cost=win_user_cost,
@@ -634,7 +642,7 @@ def _build_snapshot_store(account_id, tz):
         account_id=account_id,
         tz=tz,
         seven_day_cost_override=_parse_optional_positive_float(os.getenv('SUB2API_SEVEN_DAY_COST_EQUIVALENT')),
-        credit_cost_ratio=_parse_optional_positive_float(os.getenv('SUB2API_CREDIT_COST_RATIO')) or 1.0,
+        credit_cost_ratio=_parse_optional_positive_float(os.getenv('SUB2API_CREDIT_COST_RATIO')) or 0.0,
     )
 
 

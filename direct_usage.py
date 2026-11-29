@@ -12,6 +12,7 @@ MIN_CALIBRATION_BLOCK_PERCENT = 2.0
 FALLBACK_CALIBRATION_BLOCK_PERCENT = 0.5
 MIN_WINDOW_FLOOR_PERCENT = 5.0
 SATURATION_PERCENT = 99.5
+CREDIT_WIPEOUT_MIN_BALANCE = 10.0
 PARTIAL_COVERAGE_GRACE_SECONDS = 600
 RETENTION_DAYS = 400
 
@@ -89,7 +90,7 @@ class DirectUsageStore:
         account_id=1,
         tz='Asia/Shanghai',
         seven_day_cost_override=None,
-        credit_cost_ratio=1.0,
+        credit_cost_ratio=0.0,
     ):
         self.db_path = Path(db_path)
         self.account_id = int(account_id)
@@ -100,8 +101,10 @@ class DirectUsageStore:
             if seven_day_cost_override is not None and float(seven_day_cost_override) > 0
             else None
         )
+        # OpenAI credits.balance is not a 1:1 USD amount and can expire/reset;
+        # only convert credits into USD when explicitly configured (> 0).
         self.credit_cost_ratio = (
-            float(credit_cost_ratio) if credit_cost_ratio is not None and float(credit_cost_ratio) > 0 else 1.0
+            float(credit_cost_ratio) if credit_cost_ratio is not None and float(credit_cost_ratio) > 0 else 0.0
         )
         self._initialized = False
 
@@ -350,14 +353,29 @@ class DirectUsageStore:
             else:
                 delta_u = 0.0
 
-            if prev['credits_balance'] is not None and curr['credits_balance'] is not None:
-                delta_credits = max(0.0, prev['credits_balance'] - curr['credits_balance'])
-            else:
-                delta_credits = 0.0
-
             saturated = (
                 curr['seven_day_used'] is not None and curr['seven_day_used'] >= SATURATION_PERCENT
             )
+            prev_saturated = (
+                prev['seven_day_used'] is not None and prev['seven_day_used'] >= SATURATION_PERCENT
+            )
+            if prev['credits_balance'] is not None and curr['credits_balance'] is not None:
+                raw_credit_drop = max(0.0, prev['credits_balance'] - curr['credits_balance'])
+                # Dropping straight to exact 0 in a single snapshot interval indicates
+                # promo credit expiry, reset, or upstream has_credits=false zeroing
+                # rather than genuine incremental token consumption.
+                is_zero_wipeout = (
+                    raw_credit_drop > 0.0
+                    and curr['credits_balance'] == 0.0
+                    and (
+                        reset
+                        or (not saturated and not prev_saturated)
+                        or prev['credits_balance'] >= CREDIT_WIPEOUT_MIN_BALANCE
+                    )
+                )
+                delta_credits = 0.0 if is_zero_wipeout else raw_credit_drop
+            else:
+                delta_credits = 0.0
             if reset:
                 win_delta_cost = max(0.0, curr['window_sub2_cost'])
                 win_delta_tokens = max(0, curr['window_sub2_tokens'])
@@ -670,9 +688,10 @@ class DirectUsageStore:
             quota_cost = (delta_u / 100.0) * basis
             total_account_cost = quota_cost + credit_cost
             direct_cost = max(0.0, total_account_cost - sub2_cost)
+            direct_quota_cost = max(0.0, quota_cost - sub2_cost)
             direct_quota_percent = (
-                min(delta_u, (direct_cost / total_account_cost) * delta_u)
-                if total_account_cost > 0 and delta_u > 0
+                min(delta_u, (direct_quota_cost / quota_cost) * delta_u)
+                if quota_cost > 0 and delta_u > 0
                 else 0.0
             )
             direct_tokens = (

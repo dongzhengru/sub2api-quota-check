@@ -473,6 +473,7 @@ def test_direct_usage_manual_override_credits_midnight_and_reset(tmp_path):
     # Total account cost = (2% + 4%) * $1 + $5 credits = $11; Sub2API covered = $2 + $1 = $3 => direct = $8.
     assert both['credits_delta'] == pytest.approx(5.0, abs=1e-4)
     assert both['direct_cost'] == pytest.approx(8.0, abs=0.01)
+    assert both['direct_quota_percent'] == pytest.approx(3.0, abs=0.05)
     assert both['direct_tokens'] == 1_600_000
 
 
@@ -884,3 +885,80 @@ def test_concurrency_api_uses_selected_account_and_backs_off():
                     assert calls == 3
 
     asyncio.run(run())
+
+
+def test_credit_wipeout_and_default_ratio_do_not_inflate_direct_cost(tmp_path):
+    import sqlite3
+    from datetime import date, datetime
+    from zoneinfo import ZoneInfo
+    from direct_usage import DirectUsageStore
+
+    tz = ZoneInfo('Asia/Shanghai')
+    db = tmp_path / 'wipeout.db'
+    # Default store has credit_cost_ratio=0.0 (credits are not converted 1:1 to USD).
+    store = DirectUsageStore(db, account_id=1, tz='Asia/Shanghai', seven_day_cost_override=700.0)
+    resets1 = '2026-11-29T16:13:06+08:00'
+    resets2 = '2026-12-06T16:13:06+08:00'
+
+    def ts(h, m=0):
+        return datetime(2026, 11, 29, h, m, tzinfo=tz).timestamp()
+
+    # Reproduce the production 2026-11-29 scenario: credits.balance drops from 648.477755
+    # straight to 0.0 when has_credits turns false / promo credits expire, while 7d quota
+    # rises by +37% (Sub2API spent $259) and then resets and rises +2% (Sub2API spent $14).
+    store.record_snapshot(ts=ts(0, 0), seven_day_used=63.0, seven_day_resets_at=resets1,
+                          credits_balance=648.477755, window_sub2_tokens=300_000_000, window_sub2_cost=400.0)
+    store.record_snapshot(ts=ts(16, 10), seven_day_used=100.0, seven_day_resets_at=resets1,
+                          credits_balance=648.477755, window_sub2_tokens=559_000_000, window_sub2_cost=659.0)
+    store.record_snapshot(ts=ts(16, 15), seven_day_used=0.0, seven_day_resets_at=resets2,
+                          credits_balance=0.0, window_sub2_tokens=0, window_sub2_cost=0.0)
+    store.record_snapshot(ts=ts(21, 0), seven_day_used=2.0, seven_day_resets_at=resets2,
+                          credits_balance=0.0, window_sub2_tokens=14_000_000, window_sub2_cost=14.0)
+
+    est = store.estimate_range(date(2026, 11, 29), date(2026, 11, 29))
+    assert est['credits_delta'] == 0.0
+    assert est['direct_cost'] == 0.0
+    assert est['direct_quota_percent'] == 0.0
+    assert est['status'] == 'zero'
+
+    # Even if an operator explicitly enables credit_cost_ratio=1.0, a single-step
+    # drop straight to 0 from a large balance is still ignored as a wipeout/expiry.
+    store_with_ratio = DirectUsageStore(db, account_id=1, tz='Asia/Shanghai',
+                                        seven_day_cost_override=700.0, credit_cost_ratio=1.0)
+    est_ratio = store_with_ratio.estimate_range(date(2026, 11, 29), date(2026, 11, 29))
+    assert est_ratio['credits_delta'] == 0.0
+    assert est_ratio['direct_cost'] == 0.0
+
+    # Normal incremental credit drop (100 -> 95) does NOT inflate USD under default ratio=0.0.
+    store_default = DirectUsageStore(tmp_path / 'default_ratio.db', account_id=1, tz='Asia/Shanghai',
+                                     seven_day_cost_override=100.0)
+    store_default.record_snapshot(ts=ts(10, 0), seven_day_used=50.0, seven_day_resets_at=resets1,
+                                  credits_balance=100.0, window_sub2_tokens=10_000_000, window_sub2_cost=50.0)
+    store_default.record_snapshot(ts=ts(11, 0), seven_day_used=52.0, seven_day_resets_at=resets1,
+                                  credits_balance=95.0, window_sub2_tokens=10_400_000, window_sub2_cost=52.0)
+    est_default = store_default.estimate_range(date(2026, 11, 29), date(2026, 11, 29))
+    assert est_default['credits_delta'] == pytest.approx(5.0, abs=1e-4)
+    assert est_default['direct_cost'] == 0.0
+    assert est_default['direct_quota_percent'] == 0.0
+
+    # UsageService.record_snapshot_from_usage stores NULL instead of 0.0 when has_credits=false.
+    db_null = tmp_path / 'has_credits_false.db'
+    store_null = DirectUsageStore(db_null, account_id=1, tz='Asia/Shanghai')
+
+    async def run():
+        async with httpx.AsyncClient(base_url='https://test') as client:
+            service = UsageService(client, 'test', 'test', store=store_null, snapshot_min_interval=0)
+            recorded = await service.record_snapshot_from_usage({
+                'seven_day': {
+                    'used_percent': 2.0,
+                    'resets_at': resets2,
+                    'window_stats': {'requests': 10, 'tokens': 1_000_000, 'cost': 1.0, 'user_cost': 1.0},
+                },
+                'credits': {'has_credits': False, 'unlimited': False, 'balance': '0'},
+            }, force=True)
+            assert recorded is True
+
+    asyncio.run(run())
+    with sqlite3.connect(db_null) as conn:
+        bal = conn.execute('SELECT credits_balance FROM quota_snapshots').fetchone()[0]
+    assert bal is None
