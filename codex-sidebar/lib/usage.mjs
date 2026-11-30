@@ -1,4 +1,4 @@
-export const ENDPOINT = 'https://gateway.zhengru.top/api/quota/api/usage';
+export const ENDPOINT = 'https://gateway2.zhengru.top/api/quota/api/usage';
 
 export function validateUsage(data) {
   if (!data || typeof data !== 'object') throw new Error('额度响应不是对象');

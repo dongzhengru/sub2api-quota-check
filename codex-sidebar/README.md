@@ -8,11 +8,11 @@
 
 点击卡片左侧的箭头或“网关额度”标题可收起额度详情，再次点击展开；也支持聚焦后按 Enter 或空格操作。收起后保留标题、查看用量和刷新按钮，后台继续更新额度，刷新不会自动展开。折叠状态保存在本机，重开客户端或重新挂载后仍会保留；本机存储不可用时仍支持当前会话内切换。查询失败时标题旁显示橙色提示点，展开可查看错误说明。
 
-用量通过后台请求 `https://gateway.zhengru.top/api/quota/api/user-breakdown`，需要先部署本项目新增的后端接口；旧版服务器返回 404 时会显示错误提示。
+用量通过后台请求 `https://gateway2.zhengru.top/api/quota/api/user-breakdown`，需要先部署本项目新增的后端接口；旧版服务器返回 404 时会显示错误提示。
 
 固定额度接口：
 
-`https://gateway.zhengru.top/api/quota/api/usage`
+`https://gateway2.zhengru.top/api/quota/api/usage`
 
 无需聊天触发、无需 Skill、无需 npm install，也不需要运行本仓库的 Python 后端。不修改客户端安装包、账户、API 配置或 `.env`。接口展示的是网关后台配置的查询账号额度。
 
