@@ -529,8 +529,8 @@ class DirectUsageStore:
 
         return None, 'pending'
 
-    def _compute_partial_coverage(self, start_str, end_str, cov_start_ts, cov_end_ts):
-        range_start_ts = self._midnight_ts(start_str)
+    def _compute_partial_coverage(self, start_str, end_str, cov_start_ts, cov_end_ts, start_ts=None):
+        range_start_ts = self._midnight_ts(start_str) if start_ts is None else start_ts
         next_day_str = (date.fromisoformat(end_str) + timedelta(days=1)).isoformat()
         range_end_ts = self._midnight_ts(next_day_str)
         now_ts = datetime.now(timezone.utc).timestamp()
@@ -542,8 +542,8 @@ class DirectUsageStore:
         )
         return missing_start or missing_end
 
-    def estimate_range(self, start_date, end_date):
-        """Estimate direct-login usage over [start_date, end_date] inclusive."""
+    def estimate_range(self, start_date, end_date, *, start_at=None):
+        """Estimate direct-login usage over the requested dates and optional exact start."""
         start_str = start_date.isoformat() if isinstance(start_date, date) else str(start_date)
         end_str = end_date.isoformat() if isinstance(end_date, date) else str(end_date)
 
@@ -584,9 +584,12 @@ class DirectUsageStore:
                 'direct_cost': w_direct_cost,
             }
 
-        in_range = [iv for iv in intervals if start_str <= iv['local_date'] <= end_str]
+        start_ts = start_at.timestamp() if start_at is not None else None
+        in_range = [iv for iv in intervals if start_str <= iv['local_date'] <= end_str
+                    and (start_ts is None or iv['start_ts'] >= start_ts)]
         if not in_range:
-            in_range_snaps = [r for r in rows if start_str <= r['local_date'] <= end_str]
+            in_range_snaps = [r for r in rows if start_str <= r['local_date'] <= end_str
+                              and (start_ts is None or r['ts'] >= start_ts)]
             if in_range_snaps:
                 snap_count = sum(max(1, int(r.get('sample_hits') or 1)) for r in in_range_snaps)
                 first_iso = datetime.fromtimestamp(in_range_snaps[0]['ts'], tz=timezone.utc).astimezone(self.zone).isoformat()
@@ -665,7 +668,7 @@ class DirectUsageStore:
         cov_end_ts = in_range[-1]['end_ts']
         cov_start = datetime.fromtimestamp(cov_start_ts, tz=timezone.utc).astimezone(self.zone).isoformat()
         cov_end = datetime.fromtimestamp(cov_end_ts, tz=timezone.utc).astimezone(self.zone).isoformat()
-        is_partial = self._compute_partial_coverage(start_str, end_str, cov_start_ts, cov_end_ts)
+        is_partial = self._compute_partial_coverage(start_str, end_str, cov_start_ts, cov_end_ts, start_ts)
 
         # Global tokens-per-dollar fallback for days where only direct login was active.
         global_sub2_cost = sum(iv['delta_sub2_cost'] for iv in intervals)

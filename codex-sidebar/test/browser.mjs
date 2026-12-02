@@ -21,6 +21,7 @@ const profile = await mkdtemp(path.join(tmpdir(), 'codex-quota-browser-'));
 // Give the isolated page an origin so collapse persistence uses real storage.
 let dashboardUsage;
 let dashboardStatus = 200;
+const resetRange = {start_at:'2026-11-28T23:44:35+08:00',start_date:'2026-11-28',end_date:'2026-12-02',timezone:'Asia/Shanghai'};
 const isoDay = d => d.toISOString().slice(0,10);
 const activityEnd = new Date(), activityStart = new Date(activityEnd.getTime() - 364*86400000);
 const activityRow = (date,total,actual_cost,cost=actual_cost) => ({date,requests:10,input_tokens:100,output_tokens:50,cache_creation_tokens:0,cache_read_tokens:1000,total_tokens:total,cost,actual_cost});
@@ -37,6 +38,7 @@ const server = createServer((request, response) => {
     if (request.url.startsWith('/api/usage')) response.end(JSON.stringify(dashboardUsage));
     else if (request.url.startsWith('/api/config')) response.end(JSON.stringify({timezone:'Asia/Shanghai'}));
     else if (request.url.startsWith('/api/token-activity')) response.end(JSON.stringify({...dashboardActivity,user:new URL(request.url,'http://localhost').searchParams.get('user')||null}));
+    else if (new URL(request.url,'http://localhost').searchParams.get('since_reset') === 'true') response.end(JSON.stringify({...resetRange,users:[],page:1,page_size:20,has_more:false}));
     else response.end(JSON.stringify({start_date:'2026-11-10',end_date:'2026-11-10',timezone:'Asia/Shanghai',users:[],page:1,page_size:20,has_more:false}));
   } else { response.setHeader('Content-Type', 'text/html; charset=utf-8'); response.end(request.url==='/dashboard' ? dashboardHtml : '<!doctype html><html><body></body></html>'); }
   };
@@ -85,7 +87,7 @@ try {
   assert.equal(await cdp.evaluate(`window.__oldQuotaDisposed`), true, 'Updating replaces the older widget so reset cards can render');
   assert.equal((await inject(snapshot)).mounted, true);
   assert.equal(await cdp.evaluate(`document.querySelectorAll('#zhengru-quota-sidebar').length`), 1);
-  assert.equal(await cdp.evaluate(`document.querySelector('#zhengru-quota-sidebar').shadowRoot.querySelector('b').textContent`), '70%');
+  assert.equal(await cdp.evaluate(`document.querySelector('#zhengru-quota-sidebar').shadowRoot.querySelector('[data-window="five_hour"] b').textContent`), '70%');
   const creditUI = `document.getElementById('zhengru-quota-sidebar').shadowRoot`;
   assert.equal(await cdp.evaluate(`${creditUI}.getElementById('reset-card-count').textContent`), '1');
   assert.match(await cdp.evaluate(`${creditUI}.getElementById('reset-card-expiry').textContent`), /^\d{2}\/\d{2} \d{2}:\d{2}:\d{2}$/);
@@ -107,7 +109,7 @@ try {
   assert.equal(await cdp.evaluate(`${creditUI}.getElementById('credit-balance').textContent`), '无限');
   await inject({...snapshot,data:{...snapshot.data,reset_credits:{available_count:null,credits:[],error:'重置卡无权限'}}});
   assert.equal(await cdp.evaluate(`${creditUI}.getElementById('reset-card-count').textContent`), '—');
-  assert.equal(await cdp.evaluate(`${creditUI}.querySelector('b').textContent`), '70%');
+  assert.equal(await cdp.evaluate(`${creditUI}.querySelector('[data-window="five_hour"] b').textContent`), '70%');
   // Pro 账号上游没有 5 小时窗口：折叠态 gauge 换成整圆，展开态隐藏 5 小时行。
   await inject({ ...snapshot, data: { ...snapshot.data, five_hour: null } });
   assert.equal(await cdp.evaluate(`${creditUI}.querySelector('[data-window="five_hour"]').hidden`), true, 'Pro hides the absent 5-hour row');
@@ -132,9 +134,9 @@ try {
   assert.ok(await cdp.evaluate(`document.getElementById('zhengru-quota-sidebar').getBoundingClientRect().height < ${expandedHeight} / 2`), 'Collapsed card leaves a compact header');
   await inject({ ...snapshot, data: { ...snapshot.data, five_hour: { ...snapshot.data.five_hour, remaining_percent: 69 } } });
   assert.equal(await cdp.evaluate(`${ui}.querySelector('#quota-details').hidden`), true, 'Polling does not reopen the card');
-  assert.equal(await cdp.evaluate(`${ui}.querySelector('b').textContent`), '69%', 'Collapsed quota still updates');
+  assert.equal(await cdp.evaluate(`${ui}.querySelector('[data-window="five_hour"] b').textContent`), '69%', 'Collapsed quota still updates');
   await inject({ ...snapshot, receivedAt: now - 1000, data: { ...snapshot.data, five_hour: { ...snapshot.data.five_hour, remaining_percent: 50 } } });
-  assert.equal(await cdp.evaluate(`${ui}.querySelector('b').textContent`), '69%', 'A stale push never regresses newer data');
+  assert.equal(await cdp.evaluate(`${ui}.querySelector('[data-window="five_hour"] b').textContent`), '69%', 'A stale push never regresses newer data');
   await cdp.evaluate(`window.__zhengruQuotaSidebarV1.dispose()`);
   await inject(snapshot);
   assert.equal(await cdp.evaluate(`${ui}.querySelector('#quota-details').hidden`), true, 'Reinstall remembers collapse');
@@ -257,6 +259,19 @@ try {
   assert.equal(await cdp.evaluate(`${ui}.querySelector('tbody .skel-row')!==null`),true,'Stale results leave the loading skeleton');
   await cdp.evaluate(`window.__zhengruQuotaSidebarV1.receiveUsage(${JSON.stringify({id:weekQuery.id,error:'模拟查询失败'})})`);
   assert.equal(await cdp.evaluate(`${ui}.querySelector('.rank-error').textContent`),'模拟查询失败');
+  await cdp.evaluate(`${ui}.querySelector('[data-days="reset"]').click()`);
+  const resetQuery=await cdp.evaluate(`window.__zhengruQuotaSidebarV1.takeUsageRequest()`);
+  assert.equal(resetQuery.since_reset,true);
+  assert.equal(resetQuery.page,1);
+  await cdp.evaluate(`window.__zhengruQuotaSidebarV1.receiveUsage(${JSON.stringify({...usageResult,id:resetQuery.id,data:{...usageResult.data,...resetRange,page:1,has_more:true}})})`);
+  assert.match(await cdp.evaluate(`${ui}.querySelector('.rank-reset-start').textContent`),/23:44:35/);
+  assert.equal(await cdp.evaluate(`${ui}.querySelector('.usage-start').value`),resetRange.start_date);
+  await cdp.evaluate(`${ui}.querySelector('.usage-next').click()`);
+  query=await cdp.evaluate(`window.__zhengruQuotaSidebarV1.takeUsageRequest()`);
+  assert.equal(query.since_reset,true);
+  assert.equal(query.page,2);
+  await cdp.evaluate(`${ui}.querySelector('[data-days="7"]').click()`);
+  assert.equal(await cdp.evaluate(`${ui}.querySelector('.rank-reset-start').hidden`),true);
   await cdp.evaluate(`${ui}.querySelector('.usage-filters').requestSubmit()`);
   query=await cdp.evaluate(`window.__zhengruQuotaSidebarV1.takeUsageRequest()`);
   await cdp.evaluate(`window.__zhengruQuotaSidebarV1.receiveUsage(${JSON.stringify({...usageResult,id:query.id,data:{...usageResult.data,...query}})})`);
@@ -427,7 +442,12 @@ try {
     if(!dayReady)await new Promise(resolve=>setTimeout(resolve,50));
   }
   assert.ok(dayReady,'Dashboard ranking reloads for the clicked day');
+  await cdp.evaluate(`document.querySelector('[data-days="reset"]').click()`);
+  assert.ok(await waitUntil(`!document.getElementById('stats-reset-start').hidden`),'Dashboard renders the exact reset start');
+  assert.match(await cdp.evaluate(`document.getElementById('stats-reset-start').textContent`),/23:44:35/);
+  assert.equal(await cdp.evaluate(`document.getElementById('start-date').value`),resetRange.start_date);
   await cdp.evaluate(`document.querySelector('[data-days="1"]').click()`);
+  assert.equal(await cdp.evaluate(`document.getElementById('stats-reset-start').hidden`),true);
   assert.equal(await cdp.evaluate(`document.querySelector('#hm-grid .hm-cell.selected')===null`),true,'Dashboard quick range clears the day highlight');
   httpDelay = 1200;
   await cdp.evaluate(`document.getElementById('activity-user').value='dzr@sub2api.com';document.getElementById('activity-user').dispatchEvent(new Event('change'))`);

@@ -72,7 +72,7 @@ main{width:100%;max-width:1000px;margin:0 auto;padding:36px 24px 48px}
 .breakdown{margin-top:20px;padding:24px 28px}
 .breakdown .cardhead h2{font-size:15px}
 #stats-zone{font-family:var(--mono);font-size:11px;color:var(--muted)}
-.seg{display:inline-flex;gap:2px;background:var(--seg);border:1px solid var(--line);border-radius:11px;padding:3px;margin:18px 0 14px}
+.seg{display:inline-flex;flex-wrap:wrap;gap:2px;background:var(--seg);border:1px solid var(--line);border-radius:11px;padding:3px;margin:18px 0 14px}
 .seg button{border:0;background:transparent;color:var(--muted);font-family:var(--mono);font-size:12px;padding:6px 14px;border-radius:8px;cursor:pointer}
 .seg button.active{background:var(--seg-active);color:var(--ink);font-weight:600}
 .dates,.pagination{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
@@ -150,8 +150,9 @@ tbody tr:hover{background:var(--seg)}
 </div>
 <section class="card breakdown" aria-labelledby="breakdown-title">
 <div class="cardhead"><h2 id="breakdown-title">用户 Token 用量</h2><span id="stats-zone"></span></div>
-<div class="seg" role="group" aria-label="快捷日期"><button type="button" data-days="1" class="active" aria-pressed="true">1 天</button><button type="button" data-days="3" aria-pressed="false">3 天</button><button type="button" data-days="7" aria-pressed="false">7 天</button></div>
+<div class="seg" role="group" aria-label="快捷日期"><button type="button" data-days="1" class="active" aria-pressed="true">1 天</button><button type="button" data-days="3" aria-pressed="false">3 天</button><button type="button" data-days="7" aria-pressed="false">7 天</button><button type="button" data-days="reset" aria-pressed="false">自重置以来</button></div>
 <form id="stats-form" class="dates"><label>开始日期 <input type="date" id="start-date" required></label><label>结束日期 <input type="date" id="end-date" required></label><button type="submit">查询</button></form>
+<p id="stats-reset-start" class="status" hidden></p>
 <p id="stats-error" class="error" role="alert" hidden></p>
 <p id="stats-status" class="status" role="status" aria-live="polite">等待查询</p>
 <div class="tablewrap" id="stats-table"><table><thead><tr><th scope="col">用户</th><th scope="col">请求数</th><th scope="col">输入 Token</th><th scope="col">输出 Token</th><th scope="col">缓存 Token</th><th scope="col" title="缓存 Token / (输入 + 缓存 Token)">缓存命中率</th><th scope="col">总 Token</th><th scope="col" aria-sort="descending" title="actual_cost">费用 ($) ↓</th></tr></thead><tbody id="stats-body"></tbody></table></div>
@@ -256,6 +257,9 @@ async function load(){
  }finally{busy=false;}
 }
 const startInput=document.getElementById('start-date'),endInput=document.getElementById('end-date');
+const resetStart=document.getElementById('stats-reset-start');
+const quickButtons=document.querySelectorAll('[data-days]');
+const resetButton=document.querySelector('[data-days="reset"]');
 let statsZone='Asia/Shanghai',statsPage=1,statsSize=20,statsRange=null,statsRequest=0,statsController=null;
 function formatTokens(value){
  if(!Number.isFinite(value))return '—';
@@ -267,16 +271,24 @@ function formatTokens(value){
 function formatCost(value){
  return Number.isFinite(value)?'$'+value.toLocaleString('en-US',{minimumFractionDigits:3,maximumFractionDigits:3}):'—';
 }
-function setQuickRange(days){
+function selectQuickRange(range){
+ quickButtons.forEach(b=>{const active=b.dataset.days===range;b.classList.toggle('active',active);b.setAttribute('aria-pressed',String(active));});
+ resetStart.hidden=true;
+}
+function setQuickRange(range){
  activityDay=null;paintDaySelection();
+ selectQuickRange(range);
+ if(range==='reset')return;
  const parts=new Intl.DateTimeFormat('en-US',{timeZone:statsZone,year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date());
  const part=t=>parts.find(p=>p.type===t).value;
  const end=`${part('year')}-${part('month')}-${part('day')}`;
- const start=new Date(end+'T00:00:00Z');start.setUTCDate(start.getUTCDate()-days+1);
+ const start=new Date(end+'T00:00:00Z');start.setUTCDate(start.getUTCDate()-Number(range)+1);
  startInput.value=start.toISOString().slice(0,10);endInput.value=end;
- document.querySelectorAll('[data-days]').forEach(b=>{const active=Number(b.dataset.days)===days;b.classList.toggle('active',active);b.setAttribute('aria-pressed',String(active));});
 }
 function applyRange(){
+ if(resetButton.classList.contains('active')){
+  statsRange={since_reset:true};loadStats(1);return;
+ }
  if(!startInput.value||!endInput.value||startInput.value>endInput.value){
   const error=document.getElementById('stats-error');error.textContent='请选择有效日期，开始日期不能晚于结束日期。';error.hidden=false;return;
  }
@@ -287,7 +299,7 @@ async function loadStats(page){
  const request=++statsRequest;
  if(statsController)statsController.abort();statsController=new AbortController();
  const status=document.getElementById('stats-status'),error=document.getElementById('stats-error');
- error.hidden=true;status.hidden=false;status.textContent='正在查询…';
+ resetStart.hidden=true;error.hidden=true;status.hidden=false;status.textContent='正在查询…';
  rankLoading();
  document.getElementById('stats-table').setAttribute('aria-busy','true');
  document.getElementById('prev-page').disabled=true;document.getElementById('next-page').disabled=true;
@@ -298,6 +310,15 @@ async function loadStats(page){
   try{data=JSON.parse(raw);}catch(parseError){throw Error(`用户用量接口返回了无效数据（HTTP ${response.status}）：${raw.slice(0,120)}`);}
   if(!response.ok)throw Error(typeof data.detail==='string'?data.detail:'用户用量查询失败');
   if(request!==statsRequest)return;
+  if(statsRange.since_reset){
+   if(!Number.isFinite(Date.parse(data.start_at)))throw Error('用量接口未返回有效的 7 天窗口起点。');
+   if(resetButton.classList.contains('active')){
+    startInput.value=data.start_date;endInput.value=data.end_date;
+    const dateFmt=new Intl.DateTimeFormat('zh-CN',{timeZone:data.timezone,dateStyle:'medium',timeStyle:'medium',hourCycle:'h23'});
+    resetStart.textContent='统计起点 '+dateFmt.format(new Date(data.start_at));
+    resetStart.hidden=false;
+   }
+  }
   const body=document.getElementById('stats-body');
   body.replaceChildren();
   const users=data.users.filter(user=>user.is_estimated!==true);
@@ -321,8 +342,8 @@ async function loadStats(page){
  }catch(e){if(request!==statsRequest)return;document.getElementById('stats-body').replaceChildren();error.textContent=e.message;error.hidden=false;status.hidden=false;status.textContent='查询失败，请点击查询重试。';}
  finally{if(request===statsRequest)document.getElementById('stats-table').setAttribute('aria-busy','false');}
 }
-document.querySelectorAll('[data-days]').forEach(b=>b.addEventListener('click',()=>{setQuickRange(Number(b.dataset.days));applyRange();}));
-for(const input of [startInput,endInput])input.addEventListener('input',()=>{activityDay=null;paintDaySelection();document.querySelectorAll('[data-days]').forEach(b=>{b.classList.remove('active');b.setAttribute('aria-pressed','false');});});
+quickButtons.forEach(b=>b.addEventListener('click',()=>{setQuickRange(b.dataset.days);applyRange();}));
+for(const input of [startInput,endInput])input.addEventListener('input',()=>{activityDay=null;paintDaySelection();selectQuickRange(null);});
 document.getElementById('stats-form').addEventListener('submit',e=>{e.preventDefault();applyRange();});
 document.getElementById('page-size').addEventListener('change',e=>{statsSize=Number(e.target.value);loadStats(1);});
 document.getElementById('prev-page').addEventListener('click',()=>loadStats(statsPage-1));
@@ -465,7 +486,7 @@ hmGrid.addEventListener('click',e=>{
  activityDay=cell.dataset.date;
  paintDaySelection();
  startInput.value=endInput.value=activityDay;
- document.querySelectorAll('[data-days]').forEach(b=>{b.classList.remove('active');b.setAttribute('aria-pressed','false');});
+ selectQuickRange(null);
  applyRange();
  document.querySelector('section.breakdown').scrollIntoView({behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'auto':'smooth',block:'start'});
 });
@@ -492,8 +513,7 @@ async function initStats(){
   }
  }
  document.getElementById('stats-zone').textContent=statsZone;
- setQuickRange(1);
- applyRange();
+ if(!statsRange){setQuickRange('1');applyRange();}
 }
 initStats();
 // 北京时间凌晨 2:00–8:30 暂停自动刷新，仅手动刷新可请求上游。

@@ -5,7 +5,7 @@ function installQuotaWidget(snapshot, options = {}) {
   const BINDING = '__zhengruQuotaDispatch';
   // Immediate channel to the daemon; the polling request state stays as fallback.
   const dispatch = message => { try { if (typeof window[BINDING] === 'function') window[BINDING](JSON.stringify(message)); } catch {} };
-  const version = 42;
+  const version = 43;
   if (window[KEY]?.version !== version) window[KEY]?.dispose();
   if (window[KEY]) {
     window[KEY].update(snapshot, options);
@@ -161,7 +161,8 @@ function installQuotaWidget(snapshot, options = {}) {
     <p class="activity-status usage-status" role="status" aria-live="polite" hidden></p><p class="activity-error usage-error" role="alert" hidden></p>
     <div class="hm-wrap"><div class="hm-scroll"><div class="hm-grid" role="img" aria-label="近 365 天 Token 活跃热力图"></div><div class="hm-months" aria-hidden="true"></div></div><div class="hm-tip" hidden></div></div>
     <div class="hm-foot"><div class="hm-legend" aria-hidden="true">少 <span class="hm-cell" data-level="0"></span><span class="hm-cell" data-level="1"></span><span class="hm-cell" data-level="2"></span><span class="hm-cell" data-level="3"></span><span class="hm-cell" data-level="4"></span> 多</div><div class="hm-summary"></div></div></section>
-    <form class="usage-filters"><div class="seg" role="group" aria-label="快捷日期"><button type="button" data-days="1">1 天</button><button type="button" data-days="3">3 天</button><button type="button" data-days="7">7 天</button></div><div class="usage-dates"><label>开始 <input type="date" class="usage-start" required></label><label>结束 <input type="date" class="usage-end" required></label><button type="submit">查询</button></div></form>
+    <form class="usage-filters"><div class="seg" role="group" aria-label="快捷日期"><button type="button" data-days="1">1 天</button><button type="button" data-days="3">3 天</button><button type="button" data-days="7">7 天</button><button type="button" data-days="reset" aria-pressed="false">自重置以来</button></div><div class="usage-dates"><label>开始 <input type="date" class="usage-start" required></label><label>结束 <input type="date" class="usage-end" required></label><button type="submit">查询</button></div></form>
+    <p class="usage-status rank-reset-start" hidden></p>
     <p class="usage-status rank-status" role="status" aria-live="polite" hidden></p><p class="usage-error rank-error" role="alert" hidden></p>
     <p class="usage-status direct-note" hidden></p>
     <div class="usage-scroll"><table><thead><tr><th>用户</th><th>请求数</th><th>输入 Token</th><th>输出 Token</th><th>缓存 Token</th><th title="缓存 Token / (输入 + 缓存 Token)">缓存命中率</th><th>总 Token</th><th aria-sort="descending">费用 ($) ↓</th></tr></thead><tbody></tbody></table></div>
@@ -350,6 +351,9 @@ function installQuotaWidget(snapshot, options = {}) {
   const usageError = root.querySelector('.rank-error');
   const directNote = root.querySelector('.direct-note');
   const startInput = root.querySelector('.usage-start'), endInput = root.querySelector('.usage-end');
+  const resetStart = root.querySelector('.rank-reset-start');
+  const quickButtons = root.querySelectorAll('[data-days]');
+  const resetButton = root.querySelector('[data-days="reset"]');
   function formatCoverage(startIso, endIso, isPartial) {
     if (!startIso || !endIso) return '';
     const parts = iso => {
@@ -412,23 +416,32 @@ function installQuotaWidget(snapshot, options = {}) {
     if (est.status === 'no_data') return `该日期范围暂无额度快照，账号直登按天统计自启用快照后开始累计${refText}`;
     return '';
   }
-  function quickRange(days) {
+  function selectQuickRange(range) {
+    quickButtons.forEach(b => { const active=b.dataset.days===range; b.classList.toggle('active',active);b.setAttribute('aria-pressed',String(active)); });
+    resetStart.hidden=true;
+  }
+  function quickRange(range) {
     activityDay=null;paintDaySelection();
+    selectQuickRange(range);
+    if(range==='reset')return;
     const parts = Object.fromEntries(new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year:'numeric',month:'2-digit',day:'2-digit' }).formatToParts(new Date()).map(p => [p.type,p.value]));
     endInput.value = `${parts.year}-${parts.month}-${parts.day}`;
-    const start = new Date(endInput.value+'T00:00:00Z'); start.setUTCDate(start.getUTCDate()-days+1); startInput.value=start.toISOString().slice(0,10);
-    root.querySelectorAll('[data-days]').forEach(b => { const active=Number(b.dataset.days)===days; b.classList.toggle('active',active);b.setAttribute('aria-pressed',String(active)); });
+    const start = new Date(endInput.value+'T00:00:00Z'); start.setUTCDate(start.getUTCDate()-Number(range)+1); startInput.value=start.toISOString().slice(0,10);
   }
   function queryUsage(page=1, apply=false) {
     if(apply) {
-      if(!startInput.value || !endInput.value || startInput.value>endInput.value) { usageError.hidden=false;usageError.textContent='开始日期不能晚于结束日期。';return; }
-      usageRange={start_date:startInput.value,end_date:endInput.value};
+      if(resetButton.classList.contains('active')){
+        usageRange={since_reset:true};
+      }else{
+        if(!startInput.value || !endInput.value || startInput.value>endInput.value) { usageError.hidden=false;usageError.textContent='开始日期不能晚于结束日期。';return; }
+        usageRange={start_date:startInput.value,end_date:endInput.value};
+      }
     }
     usageRequest={id:++usageId,...usageRange,page,page_size:Number(root.querySelector('.usage-size').value)};
     holdDialog();
     dispatch({kind:'usage',...usageRequest});
     usageDeadline=Date.now()+30000;
-    usageError.hidden=true;usageStatus.hidden=false;usageStatus.textContent='正在查询…';directNote.hidden=true;directNote.textContent='';rankLoading();
+    resetStart.hidden=true;usageError.hidden=true;usageStatus.hidden=false;usageStatus.textContent='正在查询…';directNote.hidden=true;directNote.textContent='';rankLoading();
     root.querySelector('.usage-prev').disabled=true;root.querySelector('.usage-next').disabled=true;
   }
   function receiveUsage(result) {
@@ -437,6 +450,12 @@ function installQuotaWidget(snapshot, options = {}) {
     releaseDialog();
     if(result.error) {usageStatus.hidden=false;usageStatus.textContent='查询失败，请点击查询重试。';usageError.textContent=result.error;usageError.hidden=false;directNote.hidden=true;directNote.textContent='';root.querySelector('tbody').replaceChildren();return;}
     const data=result.data;usagePage=data.page;
+    if(data.start_at && resetButton.classList.contains('active')){
+      startInput.value=data.start_date;endInput.value=data.end_date;
+      const dateFmt=new Intl.DateTimeFormat('zh-CN',{timeZone:data.timezone,dateStyle:'medium',timeStyle:'medium',hourCycle:'h23'});
+      resetStart.textContent='统计起点 '+dateFmt.format(new Date(data.start_at));
+      resetStart.hidden=false;
+    }
     root.querySelector('tbody').replaceChildren();
     for(const user of data.users) {
       const isEst=user.is_estimated===true;
@@ -625,7 +644,7 @@ function installQuotaWidget(snapshot, options = {}) {
     activityDay=cell.dataset.date;
     paintDaySelection();
     startInput.value=endInput.value=activityDay;
-    root.querySelectorAll('[data-days]').forEach(b=>{b.classList.remove('active');b.setAttribute('aria-pressed','false');});
+    selectQuickRange(null);
     queryUsage(1,true);
     const filters=root.querySelector('.usage-filters');
     dialog.scrollTo({top:Math.max(0,filters.offsetTop-14),behavior:window.matchMedia('(prefers-reduced-motion: reduce)').matches?'auto':'smooth'});
@@ -655,7 +674,7 @@ function installQuotaWidget(snapshot, options = {}) {
   function openDialog() {
     if (dialogClosing) { clearTimeout(dialogClosing); dialogClosing = 0; dialog.classList.remove('closing'); }
     if (!dialog.open) dialog.showModal();
-    quickRange(1); queryUsage(1, true); queryActivity();
+    quickRange('1'); queryUsage(1, true); queryActivity();
   }
   root.querySelector('.usage-link').addEventListener('click', openDialog);
   root.querySelector('.usage-close').addEventListener('click', closeDialog);
@@ -663,8 +682,8 @@ function installQuotaWidget(snapshot, options = {}) {
   dialog.addEventListener('close',()=>{usageId++;usageRequest=null;usageDeadline=0;activityId++;activityRequest=null;activityDeadline=0;activityDay=null;hmTip.hidden=true;dialogFinish?.();releaseDialog();dialog.classList.remove('closing');clearTimeout(dialogClosing);dialogClosing=0;});
   dialog.addEventListener('click',e=>{if(e.target===dialog){const r=dialog.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)closeDialog();}});
   root.querySelector('.usage-filters').addEventListener('submit',e=>{e.preventDefault();queryUsage(1,true);});
-  root.querySelectorAll('[data-days]').forEach(b=>b.addEventListener('click',()=>{quickRange(Number(b.dataset.days));queryUsage(1,true);}));
-  for(const input of [startInput,endInput]) input.addEventListener('input',()=>{activityDay=null;paintDaySelection();root.querySelectorAll('[data-days]').forEach(b=>{b.classList.remove('active');b.setAttribute('aria-pressed','false');});});
+  quickButtons.forEach(b=>b.addEventListener('click',()=>{quickRange(b.dataset.days);queryUsage(1,true);}));
+  for(const input of [startInput,endInput]) input.addEventListener('input',()=>{activityDay=null;paintDaySelection();selectQuickRange(null);});
   root.querySelector('.usage-size').addEventListener('change',()=>queryUsage(1));
   root.querySelector('.usage-prev').addEventListener('click',()=>queryUsage(usagePage-1));
   root.querySelector('.usage-next').addEventListener('click',()=>queryUsage(usagePage+1));
