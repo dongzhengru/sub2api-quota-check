@@ -223,77 +223,7 @@ def test_user_breakdown_validation():
             assert client.get('/api/user-breakdown', params=params).status_code == 422
         assert client.get('/api/user-breakdown', params={
             'start_date': '2026-11-07', 'end_date': '2026-11-06'}).status_code == 400
-        assert client.get('/api/user-breakdown').status_code == 422
-        with patch.object(app.state.usage, 'user_breakdown') as breakdown:
-            breakdown.return_value = {'start_at': '2026-11-28T23:44:35+08:00'}
-            response = client.get('/api/user-breakdown', params={'since_reset': 'true'})
-            assert response.status_code == 200
-            assert response.json() == breakdown.return_value
-            breakdown.assert_awaited_once_with(None, None, 1, 20, True, True)
         assert client.get('/api/config').json()['timezone'] == app.state.usage.tz
-
-
-def test_user_breakdown_since_reset_uses_exact_window_start():
-    from datetime import datetime, timezone
-
-    start_at = '2026-11-28T23:44:35+08:00'
-    now = datetime(2026, 12, 2, 12, tzinfo=timezone.utc)
-    paths = []
-
-    def handler(request):
-        params = request.url.params
-        paths.append(request.url.path)
-        assert params['timezone'] == 'UTC'
-        if request.url.path.endswith('/user-breakdown'):
-            assert (params['start_date'], params['end_date']) == ('2026-11-29', '2026-12-02')
-            data = {'users': [
-                {'user_id': 1, 'email': 'a@example.com', 'requests': 1, 'input_tokens': 5,
-                 'output_tokens': 5, 'cache_tokens': 0, 'total_tokens': 10, 'cost': 3, 'actual_cost': 3},
-                {'user_id': 2, 'email': 'b@example.com', 'requests': 1, 'input_tokens': 5,
-                 'output_tokens': 0, 'cache_tokens': 0, 'total_tokens': 5, 'cost': 2, 'actual_cost': 2},
-            ]}
-        else:
-            assert request.url.path == '/api/v1/admin/usage'
-            assert (params['start_date'], params['end_date']) == ('2026-11-28', '2026-11-28')
-            page = int(params['page'])
-            created_at = '2026-11-28T15:44:34.999999Z' if page == 1 else '2026-11-28T15:44:35Z'
-            data = {'pages': 2, 'items': [
-                {'user_id': 2, 'created_at': created_at, 'input_tokens': 10, 'output_tokens': 20,
-                 'cache_creation_tokens': 30, 'cache_read_tokens': 40, 'total_cost': 5, 'actual_cost': 4},
-            ]}
-        return httpx.Response(200, json={'code': 0, 'data': data})
-
-    async def run():
-        async with httpx.AsyncClient(base_url='https://test', transport=httpx.MockTransport(handler)) as client:
-            service = UsageService(client, 'test', 'test')
-            service.token, service.token_deadline = 'valid', float('inf')
-
-            class FixedDatetime(datetime):
-                @classmethod
-                def now(cls, tz=None):
-                    return now.astimezone(tz)
-
-            with patch('app.datetime', FixedDatetime), patch.object(service, 'get') as get:
-                get.return_value = {'seven_day': {'resets_at': '2026-12-05T23:44:35+08:00'}}
-                first = await service.user_breakdown(None, None, 1, 1, since_reset=True)
-                second = await service.user_breakdown(None, None, 2, 1, since_reset=True)
-                get.return_value = {'seven_day': {'resets_at': '2026-12-01T23:44:35+08:00'}}
-                with pytest.raises(HTTPException) as error:
-                    await service.user_breakdown(None, None, 1, 1, since_reset=True)
-                assert error.value.status_code == 503
-
-        assert first['start_at'] == start_at
-        assert first['start_date'] == '2026-11-28'
-        assert first['end_date'] == '2026-12-02'
-        assert first['users'] == [
-            {'user_id': 2, 'email': 'b@example.com', 'requests': 2, 'input_tokens': 15,
-             'output_tokens': 20, 'cache_tokens': 70, 'total_tokens': 105, 'cost': 7, 'actual_cost': 6},
-        ]
-        assert first['has_more'] and not second['has_more']
-        assert second['users'][0]['user_id'] == 1
-        assert len(paths) == 6
-
-    asyncio.run(run())
 
 
 def test_token_activity_directory_filter_and_cache():

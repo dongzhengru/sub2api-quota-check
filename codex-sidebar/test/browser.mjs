@@ -21,7 +21,7 @@ const profile = await mkdtemp(path.join(tmpdir(), 'codex-quota-browser-'));
 // Give the isolated page an origin so collapse persistence uses real storage.
 let dashboardUsage;
 let dashboardStatus = 200;
-const resetRange = {start_at:'2026-11-28T23:44:35+08:00',start_date:'2026-11-28',end_date:'2026-12-02',timezone:'Asia/Shanghai'};
+let dashboardRankingQuery;
 const isoDay = d => d.toISOString().slice(0,10);
 const activityEnd = new Date(), activityStart = new Date(activityEnd.getTime() - 364*86400000);
 const activityRow = (date,total,actual_cost,cost=actual_cost) => ({date,requests:10,input_tokens:100,output_tokens:50,cache_creation_tokens:0,cache_read_tokens:1000,total_tokens:total,cost,actual_cost});
@@ -38,8 +38,15 @@ const server = createServer((request, response) => {
     if (request.url.startsWith('/api/usage')) response.end(JSON.stringify(dashboardUsage));
     else if (request.url.startsWith('/api/config')) response.end(JSON.stringify({timezone:'Asia/Shanghai'}));
     else if (request.url.startsWith('/api/token-activity')) response.end(JSON.stringify({...dashboardActivity,user:new URL(request.url,'http://localhost').searchParams.get('user')||null}));
-    else if (new URL(request.url,'http://localhost').searchParams.get('since_reset') === 'true') response.end(JSON.stringify({...resetRange,users:[],page:1,page_size:20,has_more:false}));
-    else response.end(JSON.stringify({start_date:'2026-11-10',end_date:'2026-11-10',timezone:'Asia/Shanghai',users:[],page:1,page_size:20,has_more:false}));
+    else if (request.url.startsWith('/api/user-breakdown')) {
+      dashboardRankingQuery = new URL(request.url,'http://localhost').searchParams;
+      const start_date = dashboardRankingQuery.get('start_date'), end_date = dashboardRankingQuery.get('end_date');
+      if (!start_date || !end_date) response.statusCode = 422;
+      response.end(JSON.stringify({start_date,end_date,timezone:'Asia/Shanghai',users:[],page:1,page_size:20,has_more:false}));
+    } else {
+      response.statusCode = 404;
+      response.end('{}');
+    }
   } else { response.setHeader('Content-Type', 'text/html; charset=utf-8'); response.end(request.url==='/dashboard' ? dashboardHtml : '<!doctype html><html><body></body></html>'); }
   };
   if (httpDelay && request.url.startsWith('/api/')) setTimeout(send, httpDelay); else send();
@@ -68,10 +75,13 @@ try {
   const widget = await readFile(new URL('../lib/widget.js', import.meta.url), 'utf8');
   await cdp.evaluate(`window.__quotaSetInterval = window.setInterval; window.setInterval = (fn, ms) => { window.__quotaTick = fn; return window.__quotaSetInterval(fn, ms); }`);
   const now = Date.now();
+  const nextReset = new Date(now + 3 * 86400_000).setUTCHours(20,44,35,0);
+  const shanghaiDay = ts => isoDay(new Date(ts + 8 * 3600_000));
+  const resetStartDay = shanghaiDay(nextReset - 7 * 86400_000);
   const snapshot = { data: {
     credits: { balance: 12.3456, unlimited: false },
     five_hour: { used_percent: 30, remaining_percent: 70, resets_at: new Date(now + 7200_000).toISOString() },
-    seven_day: { used_percent: 32, remaining_percent: 68, resets_at: new Date(now + 3 * 86400_000).toISOString() },
+    seven_day: { used_percent: 32, remaining_percent: 68, resets_at: new Date(nextReset).toISOString() },
     reset_credits: {available_count:1,error:null,credits:[
       {label:'<img src=x onerror=alert(1)>',resets_left:2,expires_at:new Date(now+12*3600000).toISOString()},
       {label:'expired',resets_left:1,expires_at:new Date(now-3600000).toISOString()},
@@ -261,17 +271,18 @@ try {
   assert.equal(await cdp.evaluate(`${ui}.querySelector('.rank-error').textContent`),'模拟查询失败');
   await cdp.evaluate(`${ui}.querySelector('[data-days="reset"]').click()`);
   const resetQuery=await cdp.evaluate(`window.__zhengruQuotaSidebarV1.takeUsageRequest()`);
-  assert.equal(resetQuery.since_reset,true);
+  assert.equal(resetQuery.start_date,resetStartDay);
+  assert.equal(resetQuery.end_date,shanghaiDay(Date.now()));
   assert.equal(resetQuery.page,1);
-  await cdp.evaluate(`window.__zhengruQuotaSidebarV1.receiveUsage(${JSON.stringify({...usageResult,id:resetQuery.id,data:{...usageResult.data,...resetRange,page:1,has_more:true}})})`);
-  assert.match(await cdp.evaluate(`${ui}.querySelector('.rank-reset-start').textContent`),/23:44:35/);
-  assert.equal(await cdp.evaluate(`${ui}.querySelector('.usage-start').value`),resetRange.start_date);
+  await cdp.evaluate(`window.__zhengruQuotaSidebarV1.receiveUsage(${JSON.stringify({...usageResult,id:resetQuery.id,data:{...usageResult.data,page:1,has_more:true}})})`);
+  assert.equal(await cdp.evaluate(`${ui}.querySelector('.usage-start').value`),resetStartDay);
   await cdp.evaluate(`${ui}.querySelector('.usage-next').click()`);
   query=await cdp.evaluate(`window.__zhengruQuotaSidebarV1.takeUsageRequest()`);
-  assert.equal(query.since_reset,true);
+  assert.equal(query.start_date,resetStartDay);
+  assert.equal(query.end_date,resetQuery.end_date);
   assert.equal(query.page,2);
   await cdp.evaluate(`${ui}.querySelector('[data-days="7"]').click()`);
-  assert.equal(await cdp.evaluate(`${ui}.querySelector('.rank-reset-start').hidden`),true);
+  assert.equal(await cdp.evaluate(`${ui}.querySelector('[data-days="reset"]').getAttribute('aria-pressed')`),'false');
   await cdp.evaluate(`${ui}.querySelector('.usage-filters').requestSubmit()`);
   query=await cdp.evaluate(`window.__zhengruQuotaSidebarV1.takeUsageRequest()`);
   await cdp.evaluate(`window.__zhengruQuotaSidebarV1.receiveUsage(${JSON.stringify({...usageResult,id:query.id,data:{...usageResult.data,...query}})})`);
@@ -411,6 +422,8 @@ try {
   await cdp.evaluate(`window.__zhengruQuotaSidebarV1.dispose()`);
   dashboardUsage={...snapshot.data,timezone:'Asia/Shanghai'};
   await cdp.call('Page.navigate',{url:pageUrl+'dashboard'});
+  assert.ok(await waitUntil(`document.readyState === 'complete' && location.pathname === '/dashboard'`));
+  await cdp.evaluate(`if (inQuietHours()) document.getElementById('manual-refresh').click()`);
   let dashboardReady=false;
   for(let i=0;i<60&&!dashboardReady;i++) {
     dashboardReady=await cdp.evaluate(`document.getElementById('reset-card-count')?.textContent==='1'`);
@@ -443,11 +456,12 @@ try {
   }
   assert.ok(dayReady,'Dashboard ranking reloads for the clicked day');
   await cdp.evaluate(`document.querySelector('[data-days="reset"]').click()`);
-  assert.ok(await waitUntil(`!document.getElementById('stats-reset-start').hidden`),'Dashboard renders the exact reset start');
-  assert.match(await cdp.evaluate(`document.getElementById('stats-reset-start').textContent`),/23:44:35/);
-  assert.equal(await cdp.evaluate(`document.getElementById('start-date').value`),resetRange.start_date);
+  assert.ok(await waitUntil(`document.getElementById('stats-status').textContent==='暂无用量记录'`),'Dashboard queries the reset dates');
+  assert.equal(await cdp.evaluate(`document.getElementById('start-date').value`),resetStartDay);
+  assert.equal(dashboardRankingQuery.get('start_date'),resetStartDay);
+  assert.equal(dashboardRankingQuery.get('end_date'),shanghaiDay(Date.now()));
   await cdp.evaluate(`document.querySelector('[data-days="1"]').click()`);
-  assert.equal(await cdp.evaluate(`document.getElementById('stats-reset-start').hidden`),true);
+  assert.equal(await cdp.evaluate(`document.querySelector('[data-days="reset"]').getAttribute('aria-pressed')`),'false');
   assert.equal(await cdp.evaluate(`document.querySelector('#hm-grid .hm-cell.selected')===null`),true,'Dashboard quick range clears the day highlight');
   httpDelay = 1200;
   await cdp.evaluate(`document.getElementById('activity-user').value='dzr@sub2api.com';document.getElementById('activity-user').dispatchEvent(new Event('change'))`);

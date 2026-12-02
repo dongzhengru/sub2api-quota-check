@@ -31,17 +31,6 @@ EXCLUDED_USER_EMAILS = {'system-check@sub2api.com'}
 TREND_FIELDS = ('requests', 'input_tokens', 'output_tokens', 'cache_creation_tokens',
                 'cache_read_tokens', 'total_tokens', 'cost', 'actual_cost')
 WINDOW_KEYS = ('five_hour', 'seven_day')
-USER_BREAKDOWN_LIMIT = 200
-RANKING_TOTALS = ('requests', 'input_tokens', 'output_tokens', 'cache_tokens', 'total_tokens',
-                  'cost', 'actual_cost')
-
-
-def _parse_timestamp(value):
-    try:
-        parsed = datetime.fromisoformat(value.replace('Z', '+00:00'))
-    except (AttributeError, TypeError, ValueError):
-        return None
-    return parsed if parsed.tzinfo is not None else None
 
 
 def _parse_optional_positive_float(raw):
@@ -252,26 +241,17 @@ class UsageService:
                 'users': [{'email': entry['email'], 'username': entry['username']} for entry in users],
                 'trend': copy.deepcopy(trend)}
 
-    async def _fetch_proxy_users(self, range_params, needed):
+    async def _fetch_proxy_users(self, start_date, end_date, needed):
         users = []
         proxy_page = 1
         upstream_has_more = False
-        start_at = None
         while len(users) < needed and proxy_page <= 50:
             response = await self.client.get(
                 'api/user-breakdown',
-                params={**range_params, 'page': proxy_page, 'page_size': 100},
+                params={'start_date': start_date.isoformat(), 'end_date': end_date.isoformat(),
+                        'page': proxy_page, 'page_size': 100},
             )
-            if 'since_reset' in range_params and response.status_code == 422:
-                raise HTTPException(502, '代理上游尚未支持自重置以来查询。')
             data = self.unpack_proxy(response, stage='用户用量查询')
-            if 'since_reset' in range_params:
-                window_start = _parse_timestamp(data.get('start_at'))
-                if window_start is None:
-                    raise HTTPException(502, '代理上游未返回有效的 7 天窗口起点。')
-                if start_at is not None and window_start != start_at:
-                    raise HTTPException(503, '7 天额度窗口已更新，请重新查询。')
-                start_at = window_start
             batch = data.get('users')
             if not isinstance(batch, list) or any(not isinstance(u, dict) for u in batch):
                 raise HTTPException(502, '代理上游返回的用户用量数据无效。')
@@ -280,84 +260,10 @@ class UsageService:
             if not upstream_has_more or not batch:
                 break
             proxy_page += 1
-        return users, upstream_has_more, start_at
+        return users, upstream_has_more
 
-    async def _fetch_admin_usage(self, path, params):
-        if not self.token or time.monotonic() >= self.token_deadline:
-            await self.login()
-        for attempt in range(2):
-            response = await self.client.get(path, params=params,
-                                             headers={'Authorization': 'Bearer ' + self.token})
-            if response.status_code != 401 or attempt == 1:
-                return self.unpack(response, stage='用户用量查询')
-            await self.login()
-
-    async def _fetch_ranked_users(self, start_date, end_date, limit, tz):
-        data = await self._fetch_admin_usage('/api/v1/admin/dashboard/user-breakdown', {
-            'start_date': start_date.isoformat(), 'end_date': end_date.isoformat(),
-            'sort_by': 'actual_cost', 'limit': limit, 'timezone': tz,
-        })
-        users = data.get('users')
-        if not isinstance(users, list) or any(not isinstance(user, dict) for user in users):
-            raise HTTPException(502, '上游返回的用户用量数据无效。')
-        return users
-
-    async def _users_since_reset(self, start_at, now):
-        # Use UTC dates for the two upstream queries so their day boundaries agree.
-        first_day = start_at.date()
-        next_day = first_day + timedelta(days=1)
-        today = now.date()
-        full_days_start = first_day if start_at.time() == datetime.min.time() else next_day
-        users = []
-        logs_end = first_day
-        if full_days_start <= today:
-            users = await self._fetch_ranked_users(full_days_start, today, USER_BREAKDOWN_LIMIT, 'UTC')
-            if len(users) >= USER_BREAKDOWN_LIMIT:
-                # Below the cutoff, a user can still rank higher after merging the first day.
-                users = []
-                logs_end = today
-            elif full_days_start == first_day:
-                return sorted(users, key=lambda row: (-row['actual_cost'], row['user_id']))
-        by_user = {row['user_id']: row for row in users}
-        page = 1
-        while True:
-            data = await self._fetch_admin_usage('/api/v1/admin/usage', {
-                'start_date': first_day.isoformat(), 'end_date': logs_end.isoformat(),
-                'timezone': 'UTC', 'page': page, 'page_size': 1000,
-                'sort_by': 'id', 'sort_order': 'asc',
-            })
-            logs, pages = data.get('items'), data.get('pages')
-            if not isinstance(logs, list) or type(pages) is not int or pages < 1:
-                raise HTTPException(502, '上游返回的用量明细分页无效。')
-            try:
-                for entry in logs:
-                    created_at = _parse_timestamp(entry['created_at'])
-                    if created_at is None:
-                        raise ValueError()
-                    if start_at <= created_at <= now:
-                        user_id = entry['user_id']
-                        email = (entry.get('user') or {}).get('email', '')
-                        row = by_user.setdefault(user_id, {
-                            'user_id': user_id, 'email': email,
-                            **dict.fromkeys(RANKING_TOTALS, 0),
-                        })
-                        cache = entry['cache_creation_tokens'] + entry['cache_read_tokens']
-                        tokens = entry['input_tokens'] + entry['output_tokens'] + cache
-                        totals = (1, entry['input_tokens'], entry['output_tokens'], cache, tokens,
-                                  entry['total_cost'], entry['actual_cost'])
-                        for field, value in zip(RANKING_TOTALS, totals):
-                            row[field] += value
-            except (AttributeError, KeyError, TypeError, ValueError):
-                raise HTTPException(502, '上游返回的用量明细无效。')
-            if page >= pages or not logs:
-                return sorted(by_user.values(), key=lambda row: (-row['actual_cost'], row['user_id']))
-            page += 1
-
-    async def user_breakdown(self, start_date, end_date, page, page_size, include_estimates=True,
-                             since_reset=False):
-        if not since_reset and (start_date is None or end_date is None):
-            raise HTTPException(422, '请选择开始和结束日期。')
-        if not since_reset and start_date > end_date:
+    async def user_breakdown(self, start_date, end_date, page, page_size, include_estimates=True):
+        if start_date > end_date:
             raise HTTPException(400, '开始日期不能晚于结束日期。')
         # The upstream exposes a top-N limit, not a page/offset contract.
         # Request one extra row so the UI can accurately enable the next page.
@@ -365,37 +271,34 @@ class UsageService:
         async with self.breakdown_lock:
             try:
                 upstream_has_more = False
-                start_at = None
-                now = datetime.now(timezone.utc)
                 if self.proxy_url:
-                    if since_reset:
-                        range_params = {'since_reset': 'true', 'include_estimates': 'false'}
-                    else:
-                        range_params = {'start_date': start_date.isoformat(), 'end_date': end_date.isoformat()}
-                    users, upstream_has_more, start_at = await self._fetch_proxy_users(
-                        range_params, offset + page_size + 1)
-                elif since_reset:
-                    usage = await self.get()
-                    now = datetime.now(timezone.utc)
-                    resets_at = _parse_timestamp((usage.get('seven_day') or {}).get('resets_at'))
-                    if resets_at is None:
-                        raise HTTPException(503, '暂时无法获取 7 天额度窗口，请稍后重试。')
-                    start_at = resets_at.astimezone(timezone.utc) - timedelta(days=7)
-                    if not start_at <= now < resets_at:
-                        raise HTTPException(503, '7 天额度窗口尚未更新，请稍后重试。')
-                    users = await self._users_since_reset(start_at, now)
+                    users, upstream_has_more = await self._fetch_proxy_users(
+                        start_date, end_date, offset + page_size + 1
+                    )
                 else:
-                    users = await self._fetch_ranked_users(start_date, end_date, offset + page_size + 1, self.tz)
-                if start_at is not None:
-                    zone = ZoneInfo(self.tz)
-                    start_at = start_at.astimezone(zone)
-                    start_date, end_date = start_at.date(), now.astimezone(zone).date()
+                    if not self.token or time.monotonic() >= self.token_deadline:
+                        await self.login()
+                    for attempt in range(2):
+                        response = await self.client.get(
+                            '/api/v1/admin/dashboard/user-breakdown',
+                            params={'start_date': start_date.isoformat(), 'end_date': end_date.isoformat(),
+                                    'sort_by': 'actual_cost', 'limit': offset + page_size + 1,
+                                    'timezone': self.tz},
+                            headers={'Authorization': 'Bearer ' + self.token},
+                        )
+                        if response.status_code == 401 and attempt == 0:
+                            await self.login()
+                            continue
+                        data = self.unpack(response, stage='用户用量查询')
+                        users = data.get('users')
+                        if not isinstance(users, list) or any(not isinstance(user, dict) for user in users):
+                            raise HTTPException(502, '上游返回的用户用量数据无效。')
+                        break
                 merged = list(users)
                 direct_estimate = None
                 if include_estimates and self.store is not None:
                     try:
-                        estimate = await asyncio.to_thread(
-                            self.store.estimate_range, start_date, end_date, start_at=start_at)
+                        estimate = await asyncio.to_thread(self.store.estimate_range, start_date, end_date)
                         direct_row = estimate.pop('row', None)
                         direct_estimate = estimate
                         if direct_row is not None:
@@ -420,7 +323,6 @@ class UsageService:
                     except Exception:
                         logger.warning('计算账号直登估算用量失败，跳过直登估算。', exc_info=True)
                 return {'start_date': start_date.isoformat(), 'end_date': end_date.isoformat(),
-                        **({'start_at': start_at.isoformat()} if start_at is not None else {}),
                         'timezone': self.tz, 'users': merged[offset:offset + page_size],
                         'page': page, 'page_size': page_size,
                         'has_more': len(merged) > offset + page_size or upstream_has_more,
@@ -594,7 +496,11 @@ class UsageService:
         used, reset = window.get('utilization'), window.get('resets_at')
         if isinstance(used, bool) or not isinstance(used, (int, float)) or not math.isfinite(used) or used < 0:
             return None
-        if _parse_timestamp(reset) is None:
+        try:
+            parsed = datetime.fromisoformat(reset.replace('Z', '+00:00'))
+        except (AttributeError, TypeError, ValueError):
+            return None
+        if parsed.tzinfo is None:
             return None
         return {
             'used_percent': used,
@@ -817,13 +723,13 @@ async def config():
 
 
 @app.get('/api/user-breakdown')
-async def user_breakdown(start_date: Optional[date] = None, end_date: Optional[date] = None,
+async def user_breakdown(start_date: date, end_date: date,
                          page: int = Query(1, ge=1, le=10000),
                          page_size: int = Query(20, ge=1, le=100),
-                         include_estimates: bool = True, since_reset: bool = False):
+                         include_estimates: bool = True):
     from fastapi.responses import JSONResponse
     return JSONResponse(await app.state.usage.user_breakdown(
-        start_date, end_date, page, page_size, include_estimates, since_reset),
+        start_date, end_date, page, page_size, include_estimates),
                         headers={'Cache-Control': 'no-store'})
 
 

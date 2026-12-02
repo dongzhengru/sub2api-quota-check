@@ -217,16 +217,6 @@ test('ranking fetch sends date and pagination to fixed gateway, validates and st
   }});
   assert.equal(defaultResult.users.length,1);
   assert.equal(defaultResult.direct_estimate,null);
-  const resetQuery = {since_reset:true,page:2,page_size:20};
-  const resetResult = await fetchUserBreakdown(resetQuery,{fetcher:async url=>{
-    const params = new URL(url).searchParams;
-    assert.equal(params.get('since_reset'),'true');
-    assert.equal(params.has('start_date'),false);
-    assert.equal(params.get('page'),'2');
-    return Response.json({start_date:'2026-11-28',end_date:'2026-12-02',page:2,page_size:20,
-      start_at:'2026-11-28T23:44:35+08:00',timezone:'Asia/Shanghai',users:[],has_more:false});
-  }});
-  assert.equal(resetResult.start_at,'2026-11-28T23:44:35+08:00');
   await assert.rejects(fetchUserBreakdown({...query,start_date:'2026-02-30'}),/参数无效/);
   await assert.rejects(fetchUserBreakdown(query,{fetcher:async()=>Response.json({...query,users:[]})}),/数据无效/);
   await assert.rejects(fetchUserBreakdown(query,{fetcher:async()=>Response.json({detail:'管理员权限不足'},{status:403})}),/管理员权限不足/);

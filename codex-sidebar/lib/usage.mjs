@@ -188,41 +188,29 @@ function sanitizeDirectEstimate(info) {
 }
 
 export async function fetchUserBreakdown(query, { fetcher = fetch } = {}) {
-  const sinceReset = query?.since_reset === true;
-  if (!query || (!sinceReset && (!validDate(query.start_date) || !validDate(query.end_date) || query.start_date > query.end_date)) ||
+  if (!query || !validDate(query.start_date) || !validDate(query.end_date) || query.start_date > query.end_date ||
       !Number.isInteger(query.page) || query.page < 1 || query.page > 10000 || ![20,50,100].includes(query.page_size)) {
     throw new Error('用量查询参数无效');
   }
   const url = new URL('./user-breakdown', ENDPOINT);
-  if (sinceReset) {
-    url.searchParams.set('since_reset', 'true');
-  } else {
-    url.searchParams.set('start_date', query.start_date);
-    url.searchParams.set('end_date', query.end_date);
-  }
-  for (const key of ['page','page_size']) url.searchParams.set(key, query[key]);
+  for (const key of ['start_date','end_date','page','page_size']) url.searchParams.set(key, query[key]);
   const includeEstimates = query.include_estimates === true;
   url.searchParams.set('include_estimates', String(includeEstimates));
   const response = await fetcher(url.toString(), { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(20_000), redirect:'error' });
   if (!response.ok) {
-    if (sinceReset && response.status === 422) throw new Error('用量接口尚未支持自重置以来查询，请更新服务端');
     let detail;
     try { detail = (await response.json()).detail; } catch {}
     throw new Error(typeof detail === 'string' ? detail : `用量接口 HTTP ${response.status}，请确认服务器已更新用量统计接口`);
   }
   const data = await response.json();
-  const validRange = sinceReset
-    ? validDate(data?.start_date) && validDate(data.end_date) && data.start_date <= data.end_date && sanitizeIso(data.start_at)
-    : data?.start_date === query.start_date && data?.end_date === query.end_date;
   if (!data || !Array.isArray(data.users) || data.users.length > query.page_size ||
       data.users.some(user => !user || typeof user !== 'object' || Array.isArray(user)) ||
       data.page !== query.page || data.page_size !== query.page_size || typeof data.has_more !== 'boolean' ||
-      !validRange || typeof data.timezone !== 'string') {
+      data.start_date !== query.start_date || data.end_date !== query.end_date || typeof data.timezone !== 'string') {
     throw new Error('用量接口返回数据无效');
   }
   return {
     start_date: data.start_date, end_date: data.end_date, page: data.page, page_size: data.page_size,
-    ...(sinceReset ? {start_at: data.start_at} : {}),
     timezone: data.timezone, has_more: data.has_more,
     direct_estimate: includeEstimates ? sanitizeDirectEstimate(data.direct_estimate) : null,
     users: data.users.filter(user => includeEstimates || user.is_estimated !== true).map(user => {
