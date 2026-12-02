@@ -27,7 +27,7 @@ const activityEnd = new Date(), activityStart = new Date(activityEnd.getTime() -
 const activityRow = (date,total,actual_cost,cost=actual_cost) => ({date,requests:10,input_tokens:100,output_tokens:50,cache_creation_tokens:0,cache_read_tokens:1000,total_tokens:total,cost,actual_cost});
 const dashboardActivity = { start_date:isoDay(activityStart), end_date:isoDay(activityEnd), timezone:'Asia/Shanghai', user:null,
   users:[{email:'dzr@sub2api.com',username:'董政儒'},{email:'zzy@sub2api.com',username:''}],
-  trend:[activityRow(isoDay(activityEnd),50000000,69.71516184,46.47677456),activityRow(isoDay(new Date(activityEnd.getTime()-86400000)),1000000,0.4),activityRow(isoDay(new Date(activityEnd.getTime()-2*86400000)),100000,0.05),activityRow(isoDay(new Date(activityEnd.getTime()-3*86400000)),10000,0.001)] };
+  trend:[activityRow(isoDay(activityEnd),2_709_750_000,69.71516184,46.47677456),activityRow(isoDay(new Date(activityEnd.getTime()-86400000)),1000000,0.4),activityRow(isoDay(new Date(activityEnd.getTime()-2*86400000)),100000,0.05),activityRow(isoDay(new Date(activityEnd.getTime()-3*86400000)),10000,0.001)] };
 const dashboardHtml = await readFile(new URL('../../static/index.html', import.meta.url),'utf8');
 let httpDelay = 0;
 const server = createServer((request, response) => {
@@ -208,14 +208,14 @@ try {
   assert.ok(cellCount>=365 && cellCount<=371 && cellCount%7===0, `Heatmap cell count: ${cellCount}`);
   assert.equal(await cdp.evaluate(`${ui}.querySelector('.hm-cell[data-level="4"]')!==null`),true);
   assert.equal(await cdp.evaluate(`${ui}.querySelectorAll('.hm-months span').length>=12`),true);
-  assert.match(await cdp.evaluate(`${ui}.querySelector('.hm-summary').textContent`),/活跃 4 天/);
+  assert.match(await cdp.evaluate(`${ui}.querySelector('.hm-summary').textContent`),/Token 2\.71 B .*活跃 4 天/);
   assert.equal(await cdp.evaluate(`${ui}.querySelector('.activity img')===null`),true);
   await cdp.evaluate(`${ui}.querySelector('[data-metric="cost"]').click()`);
   assert.equal(await cdp.evaluate(`window.__zhengruQuotaSidebarV1.takeActivityRequest()`),null,'Metric toggle re-renders without refetching');
   assert.match(await cdp.evaluate(`${ui}.querySelector('.hm-summary').textContent`),/\$70\.166/);
   await cdp.evaluate(`${ui}.querySelector('.hm-cell[data-level="4"]').dispatchEvent(new PointerEvent('pointerover',{bubbles:true}))`);
   assert.equal(await cdp.evaluate(`${ui}.querySelector('.hm-tip').hidden`),false);
-  assert.match(await cdp.evaluate(`${ui}.querySelector('.hm-tip').textContent`),/50 M/);
+  assert.match(await cdp.evaluate(`${ui}.querySelector('.hm-tip').textContent`),/Token 2\.71 B/);
   assert.match(await cdp.evaluate(`${ui}.querySelector('.hm-tip').textContent`),/点击定位当日排行/);
   await cdp.evaluate(`${ui}.querySelector('.hm-cell[data-level="4"]').dispatchEvent(new PointerEvent('pointerout',{bubbles:true}))`);
   assert.equal(await cdp.evaluate(`${ui}.querySelector('.hm-tip').hidden`),true);
@@ -436,7 +436,7 @@ try {
     if(!activityReady)await new Promise(resolve=>setTimeout(resolve,50));
   }
   assert.ok(activityReady,'Dashboard renders the Token Activity heatmap');
-  assert.match(await cdp.evaluate(`document.getElementById('hm-summary').textContent`),/近 365 天/);
+  assert.match(await cdp.evaluate(`document.getElementById('hm-summary').textContent`),/近 365 天 · Token 2\.71 B/);
   assert.equal(await cdp.evaluate(`document.getElementById('stats-status').textContent`),'暂无用量记录');
   assert.equal(await cdp.evaluate(`document.getElementById('stats-status').hidden`),false);
   assert.equal(await cdp.evaluate(`document.getElementById('activity-user').options.length`),3);

@@ -260,7 +260,8 @@ const quickButtons=document.querySelectorAll('[data-days]');
 let statsZone='Asia/Shanghai',statsPage=1,statsSize=20,statsRange=null,statsRequest=0,statsController=null;
 function formatTokens(value){
  if(!Number.isFinite(value))return '—';
- // Select units after rounding so values near a boundary do not show 1,000 K.
+ // Round up to the next unit when the rounded value would show 1,000.
+ if(Math.abs(value)>=999_995_000)return (value/1e9).toLocaleString('en-US',{maximumFractionDigits:2})+' B';
  if(Math.abs(value)>=999995)return (value/1e6).toLocaleString('en-US',{maximumFractionDigits:2})+' M';
  if(Math.abs(value)>=1000)return (value/1e3).toLocaleString('en-US',{maximumFractionDigits:2})+' K';
  return value.toLocaleString('zh-CN');

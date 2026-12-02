@@ -5,7 +5,7 @@ function installQuotaWidget(snapshot, options = {}) {
   const BINDING = '__zhengruQuotaDispatch';
   // Immediate channel to the daemon; the polling request state stays as fallback.
   const dispatch = message => { try { if (typeof window[BINDING] === 'function') window[BINDING](JSON.stringify(message)); } catch {} };
-  const version = 44;
+  const version = 45;
   if (window[KEY]?.version !== version) window[KEY]?.dispose();
   if (window[KEY]) {
     window[KEY].update(snapshot, options);
@@ -486,7 +486,7 @@ function installQuotaWidget(snapshot, options = {}) {
         else {
           const prefix=isEst&&(key==='total_tokens'||key==='actual_cost')?'~':'';
           cell.title=(isEst?'估算值：':'')+String(n);
-          cell.textContent=prefix+(key==='actual_cost'?'$'+n.toFixed(3):key==='cache_hit_rate'?n.toFixed(1)+'%':key.endsWith('tokens')?(Math.abs(n)>=999995?(n/1e6).toLocaleString('en-US',{maximumFractionDigits:2})+' M':Math.abs(n)>=1000?(n/1e3).toLocaleString('en-US',{maximumFractionDigits:2})+' K':n.toLocaleString('en-US')):n.toLocaleString('en-US'));
+          cell.textContent=prefix+(key==='actual_cost'?'$'+n.toFixed(3):key==='cache_hit_rate'?n.toFixed(1)+'%':key.endsWith('tokens')?fmtTokens(n):n.toLocaleString('en-US'));
         }
         if(key==='total_tokens')cell.className='strong';
         row.append(cell);
@@ -501,7 +501,13 @@ function installQuotaWidget(snapshot, options = {}) {
   }
   const activitySelect=root.querySelector('.activity-user'),activityStatus=root.querySelector('.activity-status'),activityError=root.querySelector('.activity-error'),hmGrid=root.querySelector('.hm-grid'),hmMonths=root.querySelector('.hm-months'),hmTip=root.querySelector('.hm-tip'),hmWrap=root.querySelector('.hm-wrap'),hmScroll=root.querySelector('.hm-scroll'),hmSummary=root.querySelector('.hm-summary');
   const WEEKDAYS=['周日','周一','周二','周三','周四','周五','周六'];
-  const fmtTokens=n=>Math.abs(n)>=999995?(n/1e6).toLocaleString('en-US',{maximumFractionDigits:2})+' M':Math.abs(n)>=1000?(n/1e3).toLocaleString('en-US',{maximumFractionDigits:2})+' K':n.toLocaleString('en-US');
+  function fmtTokens(value) {
+    const magnitude = Math.abs(value);
+    if (magnitude >= 999_995_000) return (value / 1e9).toLocaleString('en-US', { maximumFractionDigits: 2 }) + ' B';
+    if (magnitude >= 999_995) return (value / 1e6).toLocaleString('en-US', { maximumFractionDigits: 2 }) + ' M';
+    if (magnitude >= 1_000) return (value / 1e3).toLocaleString('en-US', { maximumFractionDigits: 2 }) + ' K';
+    return value.toLocaleString('en-US');
+  }
   const fmtCost=n=>'$'+n.toFixed(3);
   function rankLoading() {
     const frag=document.createDocumentFragment();
